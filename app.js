@@ -98,11 +98,15 @@ function normalizeUsername(raw) {
 /** API 基址：同域部署为空（走 /api/*）；GitHub Pages 等静态托管时从 meta 读取 Worker 地址。 */
 const API_BASE = (document.querySelector('meta[name="gog-api-base"]')?.content || '').replace(/\/$/, '');
 
-async function fetchJson(url, timeoutMs = 25000) {
+async function fetchJson(url, timeoutMs = 25000, { force = false } = {}) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const res = await fetch(url, { signal: ctrl.signal, headers: { accept: 'application/json' } });
+    const res = await fetch(url, {
+      signal: ctrl.signal,
+      headers: { accept: 'application/json' },
+      ...(force ? { cache: 'no-store' } : {}),
+    });
     const text = await res.text();
     let data;
     try { data = text ? JSON.parse(text) : null; } catch { data = null; }
@@ -127,13 +131,42 @@ async function fetchJson(url, timeoutMs = 25000) {
 }
 
 const api = {
-  library: (u, p) => fetchJson(`${API_BASE}/api/library?u=${encodeURIComponent(u)}&p=${p}`),
-  prices: (ids) => fetchJson(`${API_BASE}/api/prices?ids=${ids.join(',')}&cc=CN`),
-  catalog: (q) => fetchJson(`${API_BASE}/api/catalog?q=${encodeURIComponent(q)}&cc=CN&limit=10`),
+  library: (u, p, force = false) => fetchJson(`${API_BASE}/api/library?u=${encodeURIComponent(u)}&p=${p}${force ? '&fresh=1' : ''}`, 25000, { force }),
+  prices: (ids, force = false) => fetchJson(`${API_BASE}/api/prices?ids=${ids.join(',')}&cc=CN${force ? '&fresh=1' : ''}`, 25000, { force }),
+  catalog: (q, force = false) => fetchJson(`${API_BASE}/api/catalog?q=${encodeURIComponent(q)}&cc=CN&limit=10${force ? '&fresh=1' : ''}`, 25000, { force }),
 };
 
-/** 批量价格：每批 50 个，2 路并发；单批失败只跳过该批。 */
-async function fetchPrices(ids, onProgress) {
+/** 批量价格：每批最多 50 个，2 路并发；遇 400 自动二分拆批，避免单个坏 id 拖垮整批。 */
+async function fetchPricesBatch(batch, map, force = false) {
+  try {
+    const data = await api.prices(batch, force);
+    for (const entry of data?._embedded?.items ?? []) {
+      const product = entry?._embedded?.product;
+      if (!product?.id) continue;
+      const prices = entry?._embedded?.prices;
+      const cny = Array.isArray(prices) ? prices.find((p) => p?.currency?.code === 'CNY') : null;
+      if (!cny) continue;
+      const parse = (s) => {
+        const m = String(s ?? '').trim().match(/^(-?\d+)/);
+        if (!m) return null;
+        const n = Number.parseInt(m[1], 10);
+        return Number.isFinite(n) && n >= 0 ? n : null;
+      };
+      const base = parse(cny.basePrice), final = parse(cny.finalPrice);
+      if (base !== null && final !== null) map.set(String(product.id), { base, final });
+    }
+  } catch (error) {
+    if (error?.status === 400 && batch.length > 1) {
+      const mid = Math.ceil(batch.length / 2);
+      await fetchPricesBatch(batch.slice(0, mid), map, force);
+      await fetchPricesBatch(batch.slice(mid), map, force);
+      return;
+    }
+    console.warn('价格批次失败', error?.message || error);
+  }
+}
+
+async function fetchPrices(ids, onProgress, force = false) {
   const map = new Map();
   const batches = [];
   for (let i = 0; i < ids.length; i += 50) batches.push(ids.slice(i, i + 50));
@@ -141,26 +174,7 @@ async function fetchPrices(ids, onProgress) {
   async function lane() {
     while (cursor < batches.length) {
       const batch = batches[cursor++];
-      try {
-        const data = await api.prices(batch);
-        for (const entry of data?._embedded?.items ?? []) {
-          const product = entry?._embedded?.product;
-          if (!product?.id) continue;
-          const prices = entry?._embedded?.prices;
-          const cny = Array.isArray(prices) ? prices.find((p) => p?.currency?.code === 'CNY') : null;
-          if (!cny) continue;
-          const parse = (s) => {
-            const m = String(s ?? '').trim().match(/^(-?\d+)/);
-            if (!m) return null;
-            const n = Number.parseInt(m[1], 10);
-            return Number.isFinite(n) && n >= 0 ? n : null;
-          };
-          const base = parse(cny.basePrice), final = parse(cny.finalPrice);
-          if (base !== null && final !== null) map.set(String(product.id), { base, final });
-        }
-      } catch (error) {
-        console.warn('价格批次失败', error?.message || error);
-      }
+      await fetchPricesBatch(batch, map, force);
       doneBatches += 1;
       onProgress?.(doneBatches, batches.length);
     }
@@ -241,7 +255,7 @@ function zhNameOf(item) {
  * 缺价兜底：把 slug 的空格化文本拿去 catalog 检索，只认 slug 全等的那一条。
  * 失败或匹配不到都保持「暂无价格」，不猜。
  */
-async function fetchCatalogPrices(items, onProgress) {
+async function fetchCatalogPrices(items, onProgress, force = false) {
   const targets = items.filter((it) => !it.price && slugOf(it)).slice(0, 100);
   const found = new Map();
   let cursor = 0, done = 0;
@@ -251,7 +265,7 @@ async function fetchCatalogPrices(items, onProgress) {
       const slug = normalizeSlug(slugOf(item));
       try {
         if (!slug) continue;
-        const data = await api.catalog(slug.replace(/[_-]+/g, ' '));
+        const data = await api.catalog(slug.replace(/[_-]+/g, ' '), force);
         const products = Array.isArray(data?.products) ? data.products : [];
         const match = products.find((p) => p?.price?.base && canonicalSlug(p.slug) === canonicalSlug(slug));
         if (match) {
@@ -304,9 +318,8 @@ async function loadLibrary(username, { force = false } = {}) {
   try {
     setProgress('正在读取公开库…', undefined);
     let first;
-    let broken = false;
     try {
-      first = await api.library(username, 1);
+      first = await api.library(username, 1, force);
     } catch (error) {
       if (rid !== state.requestId) return;
       const title = error.code === 'PRIVATE' ? '这个库没有公开' : error.code === 'NOT_FOUND' ? '没有找到这个 GOG 用户' : '查询失败';
@@ -319,6 +332,7 @@ async function loadLibrary(username, { force = false } = {}) {
     const seen = new Set(items.map((it) => it.id));
     const totalPages = Math.max(1, Number(first.pages) || 1);
     let partial = false;
+    let donePages = 1;
 
     if (totalPages > 1) {
       let nextPage = 2;
@@ -327,17 +341,16 @@ async function loadLibrary(username, { force = false } = {}) {
           const p = nextPage++;
           if (rid !== state.requestId) return;
           try {
-            const data = await api.library(username, p);
+            const data = await api.library(username, p, force);
             for (const it of data.items) {
               if (seen.has(it.id)) continue;
               seen.add(it.id); items.push(it);
             }
-            setProgress(`正在读取公开库… ${items.length} / ${first.total || '?'}`, Math.min(1, (p - 1) / totalPages));
           } catch (error) {
-            if (error.code === 'NOT_FOUND') continue; // 越界页按空页处理
-            partial = true;
-            broken = true;
+            if (error.code !== 'NOT_FOUND') partial = true;
           }
+          donePages += 1;
+          setProgress(`正在读取公开库… ${items.length} / ${first.total || '?'}`, Math.min(1, donePages / totalPages));
         }
       }
       await Promise.all(Array.from({ length: Math.min(4, totalPages - 1) }, () => lane()));
@@ -345,17 +358,19 @@ async function loadLibrary(username, { force = false } = {}) {
     if (rid !== state.requestId) return;
 
     setProgress(`正在查询 ${items.length} 款游戏的价格…`, 0);
-    const priceMap = await fetchPrices(items.map((it) => it.id), (done, total) => setProgress(`正在查询价格…（${done}/${total} 批）`, done / total));
+    const priceMap = await fetchPrices(items.map((it) => it.id), (done, total) => setProgress(`正在查询价格…（${done}/${total} 批）`, done / total), force);
     if (rid !== state.requestId) return;
     for (const it of items) {
       const price = priceMap.get(it.id);
       if (price) it.price = price;
     }
 
-    const missing = items.filter((it) => !it.price && slugOf(it)).slice(0, 100);
+    const missingAll = items.filter((it) => !it.price && slugOf(it));
+    const missing = missingAll.slice(0, 100);
     if (missing.length > 0) {
-      setProgress(`有 ${missing.length} 款查不到价格，正在按商品标识精确补查…`, 0);
-      const catalog = await fetchCatalogPrices(missing, (done, total) => setProgress(`正在补查缺价商品…（${done}/${total}）`, done / total));
+      const capNote = missingAll.length > missing.length ? `（仅补查前 ${missing.length} 款）` : '';
+      setProgress(`有 ${missingAll.length} 款查不到价格，正在按商品标识精确补查${capNote}…`, 0);
+      const catalog = await fetchCatalogPrices(missing, (done, total) => setProgress(`正在补查缺价商品${capNote}…（${done}/${total}）`, done / total), force);
       if (rid !== state.requestId) return;
       for (const it of items) {
         const p = catalog.get(it.id);
@@ -395,8 +410,6 @@ async function loadLibrary(username, { force = false } = {}) {
 }
 
 /* ---------------- 渲染 ---------------- */
-
-function getPricedItems() { return state.items; }
 
 function sortedFiltered() {
   const q = state.filter.trim().toLowerCase();
