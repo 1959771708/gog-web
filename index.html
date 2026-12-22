@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>GOG 库速览 · 公开游戏库查询</title>
+  <!-- 同域部署留空：走相对路径 /api/*；静态托管（GitHub Pages）时由构建脚本写入 Worker 地址 -->
+  <meta name="gog-api-base" content="https://gog-web.primegaming-refresh.workers.dev">
+  <meta name="description" content="输入 GOG 公开主页用户名，查看该账号的公开游戏库：封面、游玩时长、按当前原价估算的库价值。">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23141417'/%3E%3Ctext x='32' y='42' font-size='26' font-family='Arial Black,Arial' font-weight='900' text-anchor='middle' fill='%23f7c948'%3EGOG%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="bg-glow" aria-hidden="true"></div>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="GOG 库速览首页">
+      <span class="brand-mark" aria-hidden="true">G</span>
+      <span class="brand-text"><strong>GOG 库速览</strong><small>公开游戏库查询 · Web</small></span>
+    </a>
+    <span class="topbar-note" id="topbarCount"></span>
+  </header>
+
+  <main class="page">
+    <section class="hero" id="hero">
+      <p class="eyebrow">GOG LIBRARY LOOKUP</p>
+      <h1>查一查你的 GOG 库<br><span>值多少钱、玩了多少。</span></h1>
+      <p class="lede">输入 GOG <strong>公开主页用户名</strong>，读取公开游戏库：封面、游玩时长，以及按当前原价估算的库价值。不需要登录，不索取密码或 Cookie。</p>
+
+      <form class="search" id="searchForm" novalidate>
+        <label class="search-label" for="username">GOG 用户名</label>
+        <div class="search-row">
+          <input id="username" name="username" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="64" placeholder="例如 waterwhale" aria-describedby="searchHint">
+          <button class="btn btn-primary" id="searchBtn" type="submit">查询</button>
+        </div>
+        <p class="search-hint" id="searchHint">用户名在 GOG 公开主页网址 <code>gog.com/u/你的用户名</code> 里。你的「游戏」需设为公开才能被读到。</p>
+      </form>
+
+      <div class="recent" id="recent" hidden></div>
+      <p class="hero-error" id="heroError" role="alert" hidden></p>
+    </section>
+
+    <section class="result" id="result" hidden aria-live="polite">
+      <div class="profile-head">
+        <div>
+          <p class="eyebrow" id="resultEyebrow">LIBRARY</p>
+          <h2 id="resultName"></h2>
+          <p class="profile-sub" id="profileSub"></p>
+        </div>
+        <div class="profile-actions">
+          <button class="btn btn-ghost" id="refreshBtn" type="button">刷新数据</button>
+          <button class="btn btn-ghost" id="copyLinkBtn" type="button">复制分享链接</button>
+        </div>
+      </div>
+
+      <div class="stats" id="stats">
+        <div class="stat stat-accent">
+          <span class="stat-label">按原价估算价值</span>
+          <strong class="stat-value" id="statValue">—</strong>
+          <span class="stat-sub" id="statValueSub">GOG 当前原价合计</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">游戏数量</span>
+          <strong class="stat-value" id="statCount">—</strong>
+          <span class="stat-sub" id="statCountSub">公开库条目</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">总游玩时长</span>
+          <strong class="stat-value" id="statPlaytime">—</strong>
+          <span class="stat-sub" id="statPlaytimeSub">已玩过的游戏</span>
+        </div>
+        <div class="stat">
+          <span class="stat-label">现在能省</span>
+          <strong class="stat-value" id="statSave">—</strong>
+          <span class="stat-sub" id="statSaveSub">相对原价</span>
+        </div>
+      </div>
+
+      <div class="toolbar">
+        <div class="toolbar-search">
+          <input id="filterText" type="search" placeholder="在库里筛选游戏名" autocomplete="off" aria-label="在库里筛选游戏名">
+        </div>
+        <div class="toolbar-controls">
+          <label class="select-wrap"><span>排序</span>
+            <select id="sortBy" aria-label="排序方式">
+              <option value="played">游玩时长</option>
+              <option value="value">原价从高到低</option>
+              <option value="discount">折扣力度</option>
+              <option value="title">名称 A–Z</option>
+            </select>
+          </label>
+          <label class="check"><input id="onlyPlayed" type="checkbox"><span>只看玩过</span></label>
+          <label class="check"><input id="onlyDiscount" type="checkbox"><span>只看打折</span></label>
+        </div>
+      </div>
+
+      <p class="list-note" id="listNote"></p>
+      <div class="grid" id="grid"></div>
+      <p class="empty" id="empty" hidden></p>
+      <div class="more" id="moreWrap" hidden>
+        <button class="btn btn-ghost" id="moreBtn" type="button">显示更多</button>
+        <span id="moreInfo"></span>
+      </div>
+    </section>
+
+    <section class="loading" id="loading" hidden aria-live="polite">
+      <div class="spinner" aria-hidden="true"></div>
+      <p id="loadingText">正在读取公开库…</p>
+      <div class="progress" id="progress" hidden><span id="progressBar"></span></div>
+    </section>
+
+    <section class="errorbox" id="errorBox" hidden role="alert">
+      <h3 id="errorTitle">查询失败</h3>
+      <p id="errorText"></p>
+      <div class="error-actions">
+        <button class="btn btn-primary" id="retryBtn" type="button">重试</button>
+        <button class="btn btn-ghost" id="backBtn" type="button">换个用户名</button>
+      </div>
+    </section>
+
+    <section class="info" id="info">
+      <h3>数据从哪来</h3>
+      <div class="info-grid">
+        <div><strong>公开库</strong><p>GOG 公开主页接口 <code>/u/{用户名}/games/stats</code>，匿名可读。只读取你主动公开的内容。</p></div>
+        <div><strong>价格</strong><p>GOG 商品价格接口（人民币，按当前原价 / 现价）。查不到的商品用 catalog 的 slug 精确匹配兜底，并按合集去重，不按标题猜测。</p></div>
+        <div><strong>游玩时长</strong><p>来自公开库里的 stats 字段，单位为分钟；只统计大于 0 的条目。</p></div>
+        <div><strong>隐私</strong><p>本站不需要登录、不保存你的用户名到服务器。最近查询只存在你本机浏览器里。</p></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <p>GOG 库速览 Web · 数据来自 GOG 公开接口，与 GOG 官方无关。</p>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
