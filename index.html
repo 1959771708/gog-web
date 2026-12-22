@@ -123,6 +123,7 @@
         <div><strong>公开库</strong><p>GOG 公开主页接口 <code>/u/{用户名}/games/stats</code>，匿名可读。只读取你主动公开的内容。</p></div>
         <div><strong>价格</strong><p>GOG 商品价格接口（人民币，按当前原价 / 现价）。查不到的商品用 catalog 的 slug 精确匹配兜底，并按合集去重，不按标题猜测。</p></div>
         <div><strong>游玩时长</strong><p>来自公开库里的 stats 字段，单位为分钟；只统计大于 0 的条目。</p></div>
+        <div><strong>中文名</strong><p>标题先查内置词典（GOG 官方中文名按 slug 与英文标题匹配）；查不到时显示 GOG 英文原名。中文名覆盖有限，词典未收录的保持英文。</p></div>
         <div><strong>隐私</strong><p>本站不需要登录、不保存你的用户名到服务器。最近查询只存在你本机浏览器里。</p></div>
       </div>
     </section>
