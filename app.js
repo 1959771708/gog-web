@@ -5,8 +5,11 @@
  *   /api/library?u=&p=1..N  → 全部公开库条目
  *   /api/prices?ids=...     → 每批 50 个 id 取 CNY 原价/现价
  *   未命中的条目 → /api/catalog?q=<slug 空格化> 按 slug 全等兜底取价
+ * 中文名：public/zh-dict.js 内置词典（slug → 官方中文名 / 英文标题 → 中文名）。
  * 页面状态保存在 URL ?u= 里，最近查询存在 localStorage。
  */
+
+import { ZH } from './zh-dict.js';
 
 const $ = (id) => document.getElementById(id);
 const el = {
@@ -194,6 +197,46 @@ function parseCatalogPrice(raw) {
   return Number.isFinite(yuan) && yuan >= 0 ? Math.round(yuan * 100) : null;
 }
 
+/* ---------------- 中文名 ---------------- */
+
+const HAN_RE = /[\u4e00-\u9fff]/;
+
+/** 标题归一：只做大小写 / 空白，不做版本词剥离（避免不同版本互相覆盖）。 */
+function zhTitleKey(title) {
+  return String(title ?? '').replace(/[\u00a0\u3000]/g, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+/**
+ * 官方中文名有时把英文原名拼在后面（如「风暴之城 Against the Storm」）。
+ * 只去掉「空白 + 拉丁字母开头」的尾段；中文名内部含英文（如「黑道圣徒3 ：复刻版」）先保留。
+ */
+function cleanZhName(zh) {
+  if (typeof zh !== 'string') return '';
+  const t = zh.trim();
+  if (!t) return '';
+  const m = t.match(/^(.*?[\u4e00-\u9fff）)】》」])\s+[A-Za-z][A-Za-z0-9®™:;,.!?'"()\- ]*$/);
+  if (m && m[1] && HAN_RE.test(m[1])) return m[1].trim();
+  return t;
+}
+
+const ZH_BY_SLUG = new Map();
+for (const [slug, zh] of Object.entries(ZH?.bySlug ?? {})) {
+  const key = canonicalSlug(slug);
+  if (key && zh && HAN_RE.test(zh) && !ZH_BY_SLUG.has(key)) ZH_BY_SLUG.set(key, zh);
+}
+const ZH_BY_TITLE = new Map();
+for (const [en, zh] of Object.entries(ZH?.byTitle ?? {})) {
+  if (zh && HAN_RE.test(zh)) ZH_BY_TITLE.set(zhTitleKey(en), zh);
+}
+
+/** 查中文名：slug 全等优先，其次英文原标题全等；查不到返回 ''。 */
+function zhNameOf(item) {
+  const slugKey = canonicalSlug(slugOf(item));
+  if (slugKey && ZH_BY_SLUG.has(slugKey)) return cleanZhName(ZH_BY_SLUG.get(slugKey));
+  const title = ZH_BY_TITLE.get(zhTitleKey(item.title));
+  return title ? cleanZhName(title) : '';
+}
+
 /**
  * 缺价兜底：把 slug 的空格化文本拿去 catalog 检索，只认 slug 全等的那一条。
  * 失败或匹配不到都保持「暂无价格」，不猜。
@@ -358,12 +401,13 @@ function getPricedItems() { return state.items; }
 function sortedFiltered() {
   const q = state.filter.trim().toLowerCase();
   let list = state.items.filter((it) => {
-    if (q && !it.title.toLowerCase().includes(q)) return false;
+    if (q && !it.title.toLowerCase().includes(q) && !zhNameOf(it).toLowerCase().includes(q)) return false;
     if (state.onlyPlayed && !(it.stats?.playtimeMinutes > 0)) return false;
     if (state.onlyDiscount && !(it.price && it.price.base > it.price.final)) return false;
     return true;
   });
   const by = state.sort;
+  const nameKey = (it) => zhNameOf(it) || it.title;
   list = [...list].sort((a, b) => {
     if (by === 'value') return (b.price?.base ?? -1) - (a.price?.base ?? -1);
     if (by === 'discount') {
@@ -371,7 +415,7 @@ function sortedFiltered() {
       const db = b.price && b.price.base > 0 ? (b.price.base - b.price.final) / b.price.base : -1;
       return db - da;
     }
-    if (by === 'title') return a.title.localeCompare(b.title, 'zh-Hans', { sensitivity: 'base' });
+    if (by === 'title') return nameKey(a).localeCompare(nameKey(b), 'zh-Hans', { sensitivity: 'base' });
     return (b.stats?.playtimeMinutes ?? -1) - (a.stats?.playtimeMinutes ?? -1);
   });
   return list;
@@ -468,9 +512,15 @@ function card(it) {
   const body = document.createElement('div');
   body.className = 'card-body';
 
+  const zh = zhNameOf(it);
   const h3 = document.createElement('h3');
-  h3.className = 'card-title'; h3.textContent = it.title; h3.title = it.title;
+  h3.className = 'card-title'; h3.textContent = zh || it.title; h3.title = zh ? `${zh} · ${it.title}` : it.title;
   body.appendChild(h3);
+  if (zh) {
+    const en = document.createElement('div');
+    en.className = 'card-title-en'; en.textContent = it.title; en.title = it.title;
+    body.appendChild(en);
+  }
 
   const tags = document.createElement('div');
   tags.className = 'card-tags';
